@@ -3,7 +3,7 @@
 # USAGE: 
 # makemoms(filename,channel_range,Npix)
 # Here channel_range is the channel range to make moment maps
-# Npix is the number of connected pixels, below which the structure will be flagged 
+# Npix is the number of connected voxels, below which the structure will be flagged 
 # Example:: 
 # execfile('makemoments.py') 
 # makemoms('cube_CO65_contsub_selfcal_image.fits','485~510',10)
@@ -12,8 +12,6 @@ import os
 import glob
 import numpy as np
 from astropy.io import fits
-from matplotlib import pyplot as plt
-from scipy		import ndimage
 from matplotlib import pyplot as plt
 from scipy		import ndimage
 from astropy.utils.console import ProgressBar
@@ -36,31 +34,44 @@ def flagdwarfs(filename,Npix):
 	# https://scipy-lectures.org/intro/scipy/auto_examples/plot_connect_measurements.html
 	# by default, it is 2-D array. However, I found this to adopt to 3-D cubes
 	# https://stackoverflow.com/questions/36917944/label-3d-numpy-array-with-scipy-ndimage-label
-	
+
+	# Define the 3-D connectivity structure used by ndimage.label.
+	# Only voxels sharing a face are treated as connected.
+	# This structure can be modified if a different connectivity criterion is desired.
 	str_3D = np.array([[[0, 0, 0],
-						[0, 0, 0],
+						[0, 1, 0],
 						[0, 0, 0]],
 					  [[0, 1, 0],
 						[1, 1, 1],
 						[0, 1, 0]],
 					  [[0, 0, 0],
-						[0, 0, 0],
+						[0, 1, 0],
 						[0, 0, 0]]],
 					  dtype='uint8')
 	
-	labels, nb = ndimage.label(mask,structure=str_3D)
+	labels, nb = ndimage.label(mask, structure=str_3D)
+	slices = ndimage.find_objects(labels)
+	
 	print("=========================================================================")
-	print("|Eliminating 3-D structures with less than Npix connected pixels (in 3-D).|")
+	print("|Eliminating 3-D structures with less than Npix connected voxels (in 3-D).|")
 	print("=========================================================================")
+	
+
 	with ProgressBar(nb) as bar:
-		for i in range(nb):
-			# python 2 - xrange 
-			# python 3 - range 
+		for i in range(1, nb + 1):
 			bar.update()
-			sl = ndimage.find_objects(labels==i)
-		#	print(i)
-			if sig[sl[0]].size < Npix:
-				sig[sl[0]] = np.NaN
+			# current region
+			current_slice = slices[i-1]
+			if current_slice is None:
+				continue
+			
+			label_region = labels[current_slice]
+			actual_size = np.count_nonzero(label_region == i)
+
+			if actual_size < Npix:
+				sig_region = sig[current_slice]
+				sig_region[label_region == i] = np.nan
+			
 	
 	hdu = fits.PrimaryHDU(header=header,data=sig)
 	hdu.writeto('flagged.fits',overwrite=True)
@@ -129,11 +140,11 @@ def makemoms(fitsfilename,chans,Npix):
 	imsmooth(imagename=imgname, outfile=sm_img, kernel='gauss', major=out_Beam, minor=out_Beam, pa="0deg",targetres=True,overwrite=True)
 
 	# -- convolve to 2 x channel width,  2.25 x 2 ~ 4.5 x smoothing 
-	specsmooth(imagename=sm_img, outfile=sm_sm_img,  axis=2, dmethod="",width=2,function='hanning',overwrite=True)
+	specsmooth(imagename=sm_img, outfile=sm_sm_img,  axis=axis, dmethod="",width=2,function='hanning',overwrite=True)
 
 	# -- define cutoff to be 3.5 sigma from the convolved datacube	
 	#  This can be tuned, for optimising the final moment-0 map. 
-	up_cutoff = 3 * imstat(sm_sm_img)['rms'][0]
+	up_cutoff = 3.5 * imstat(sm_sm_img)['rms'][0]
 
 	# --  make mask using up_cutoff on the smoothed, non-PB corrected datacube,  and apply the mask to the original, unmasked, PB corrected datacube.
 	os.system("rm -rf mask*")
